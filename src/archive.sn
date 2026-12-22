@@ -1,0 +1,5 @@
+// The root file of the archive package: the Arabic spellings of its modules.
+
+module ar { ar: آر };
+module tar { ar: تار };
+module zip { ar: زيب };

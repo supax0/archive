@@ -1,0 +1,16 @@
+[package]
+name = "archive"
+version = "0.1.2"
+description = "tar, zip and ar archives"
+license = "MIT"
+repository = "https://github.com/supax0/archive"
+
+[package.names]
+ar = "أرشيف"
+
+[dependencies]
+checksum = "0.1.2"
+compression = "0.1.2"
+
+[lib]
+path = "src/archive.sn"

@@ -3,7 +3,6 @@ import std.io.println;
 import std.text.number;
 import archive.tar;
 
-
 def main(): int {
     let entries: mutable vector tar_entry = [];
     append(entries, new_tar_file("archive_roundtrip_0.txt", [65 as u8, 10 as u8]));

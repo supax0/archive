@@ -1,0 +1,172 @@
+// ZIP archives. The fixtures were written by Info-ZIP Zip 3.0 and, for the
+// streamed one, by the zipfile module of CPython; the bytes of the writer are
+// checked against the records of the ZIP specification, APPNOTE.TXT 6.3.10
+// sections 4.3.7, 4.3.12 and 4.3.16.
+import std.debug.assert;
+import std.debug.location;
+import std.env.environment;
+import std.fs.path;
+import std.fs.read_file;
+import std.process.panic;
+import std.text.from_bytes;
+import archive.zip;
+
+// The bytes of a file in tests/fixtures.
+def fixture(name: string): vector u8 {
+    let base: mutable string = ".";
+    match get_environment_variable(&"SUPAX_MANIFEST_DIR") with | result.ok(option.some(folder)) -> { base := folder; } | _ -> { };
+    match read_bytes(&join(&join(&base, &"tests/fixtures"), &name)) with
+    | result.ok(bytes) -> { return bytes; }
+    | result.err(_) -> { panic("a fixture is missing"); };
+}
+
+def decoded(bytes: &vector u8): vector zip_entry {
+    match zip_decode(bytes) with
+    | result.ok(entries) -> { return entries; }
+    | result.err(_) -> { panic("a valid archive was refused"); };
+}
+
+def encoded(entries: &vector zip_entry): vector u8 {
+    match zip_encode(entries) with
+    | result.ok(bytes) -> { return bytes; }
+    | result.err(_) -> { panic("the entries were refused"); };
+}
+
+@@test
+def stored_entries_of_info_zip(): unit {
+    let entries: vector zip_entry = decoded(&fixture("stored.zip"));
+    assert(length(entries) == 3);
+    assert(entries[0].الاسم == "a.txt");
+    assert(entries[0].البيانات == bytes_from_text("alpha\n"));
+    match entries[0].الطريقة with | zip_method.بدون_ضغط -> { } | _ -> { assert(false); };
+    assert(entries[1].الاسم == "empty" && length(entries[1].البيانات) == 0);
+    assert(entries[2].الاسم == "تحية.txt");
+    assert(entries[2].البيانات == bytes_from_text("سلام\n"));
+}
+
+@@test
+def deflated_entries_and_a_comment(): unit {
+    // The end record is found before the comment of the archive.
+    let entries: vector zip_entry = decoded(&fixture("deflated.zip"));
+    assert(length(entries) == 3);
+    assert(entries[0].الاسم == "zeds" && length(entries[0].البيانات) == 3000);
+    for i in 0..3000 { assert(entries[0].البيانات[i as uint] == 0x7A); };
+    match entries[0].الطريقة with | zip_method.ديفليت -> { } | _ -> { assert(false); };
+    assert(entries[1].الاسم == "dir/" && length(entries[1].البيانات) == 0);
+    assert(entries[2].الاسم == "dir/block" && length(entries[2].البيانات) == 512);
+}
+
+@@track_caller
+def refused(bytes: &vector u8, reason: string, _place: source_location): unit {
+    match zip_decode(bytes) with
+    | result.ok(_) -> { assert(false); }
+    | result.err(error) -> {
+        match error with
+        | zip_error.صيغة_غير_صالحة -> { assert(reason == "format"); }
+        | zip_error.غير_مدعوم -> { assert(reason == "unsupported"); }
+        | zip_error.سي_ار_سي_غير_صالح -> { assert(reason == "crc"); }
+        | zip_error.ديفليت_غير_صالح -> { assert(reason == "deflate"); }
+        | zip_error.تجاوز_حد_الإخراج -> { assert(reason == "limit"); }
+        | zip_error.تجاوز_زيب32 -> { assert(reason == "zip32"); };
+    };
+}
+
+@@test
+def encrypted_and_streamed_entries_are_not_supported(): unit {
+    refused(&fixture("encrypted.zip"), "unsupported");
+    refused(&fixture("streamed.zip"), "unsupported");
+}
+
+@@test
+def damaged_archives_are_refused(): unit {
+    let bytes: mutable vector u8 = fixture("stored.zip");
+    let empty: vector u8 = [];
+    refused(&empty, "format");
+    // Every shorter beginning lacks its end record.
+    let cut: mutable vector u8 = [];
+    for i in 0..(length(bytes) - 1) {
+        append(cut, bytes[i as uint]);
+        refused(&cut, "format");
+    };
+    // The first byte of the data of a.txt, after 30 bytes of header and its name.
+    bytes[35] := bytes[35] ^ 1;
+    refused(&bytes, "crc");
+    bytes[35] := bytes[35] ^ 1;
+    // The name in the local header must be that of the directory.
+    bytes[30] := bytes[30] ^ 1;
+    refused(&bytes, "format");
+    bytes[30] := bytes[30] ^ 1;
+    assert(length(decoded(&bytes)) == 3);
+    // The count of entries of a ZIP64 archive is 0xFFFF in this record.
+    let end: uint = (length(bytes) as uint) - 22;
+    for k in 8..12 { bytes[end + (k as uint)] := 0xFF; };
+    refused(&bytes, "unsupported");
+    let packed: mutable vector u8 = fixture("deflated.zip");
+    // 11 is the reserved block type of RFC 1951 section 3.2.3.
+    packed[34] := 0x07;
+    refused(&packed, "deflate");
+}
+
+@@test
+def output_limits(): unit {
+    let bytes: vector u8 = fixture("deflated.zip");
+    match zip_decode_limited(&bytes, 3000, 3512) with | result.ok(entries) -> { assert(length(entries) == 3); } | result.err(_) -> { assert(false); };
+    match zip_decode_limited(&bytes, 0, 0) with | result.ok(entries) -> { assert(length(entries) == 3); } | result.err(_) -> { assert(false); };
+    match zip_decode_limited(&bytes, 2999, 0) with | result.err(zip_error.تجاوز_حد_الإخراج) -> { } | _ -> { assert(false); };
+    match zip_decode_limited(&bytes, 0, 3511) with | result.err(zip_error.تجاوز_حد_الإخراج) -> { } | _ -> { assert(false); };
+}
+
+@@test
+def one_stored_file_byte_by_byte(): unit {
+    let entries: vector zip_entry = [new_zip_file("a", bytes_from_text("hi"), false)];
+    let expected: vector u8 = [
+        // The local file header: version 2.0, the UTF-8 flag, stored, no time, the
+        // CRC-32 of "hi", both sizes and the length of the name; the name; the data.
+        0x50, 0x4B, 0x03, 0x04, 20, 0, 0x00, 0x08, 0, 0, 0, 0, 0, 0,
+        0xAC, 0x2A, 0x93, 0xD8, 2, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0,
+        0x61, 0x68, 0x69,
+        // The central directory header, at offset 33.
+        0x50, 0x4B, 0x01, 0x02, 20, 0, 20, 0, 0x00, 0x08, 0, 0, 0, 0, 0, 0,
+        0xAC, 0x2A, 0x93, 0xD8, 2, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x61,
+        // The end record: one entry, 47 bytes of directory at 33, no comment.
+        0x50, 0x4B, 0x05, 0x06, 0, 0, 0, 0, 1, 0, 1, 0, 47, 0, 0, 0, 33, 0, 0, 0, 0, 0
+    ];
+    assert(encoded(&entries) == expected);
+}
+
+@@test
+def written_archives_read_back(): unit {
+    let noise: mutable vector u8 = [];
+    for i in 0..2000 { append(noise, ((i * i + 7 * i) % 251) as u8); };
+    let entries: vector zip_entry = [
+        new_zip_file("ملف.bin", noise, true),
+        new_zip_file("plain", bytes_from_text("plain"), false),
+        new_zip_file("empty", [], true)
+    ];
+    let back: vector zip_entry = decoded(&encoded(&entries));
+    assert(length(back) == 3);
+    for i in 0..3 {
+        assert(back[i as uint].الاسم == entries[i as uint].الاسم);
+        assert(back[i as uint].البيانات == entries[i as uint].البيانات);
+    };
+    match back[0].الطريقة with | zip_method.ديفليت -> { } | _ -> { assert(false); };
+    match back[1].الطريقة with | zip_method.بدون_ضغط -> { } | _ -> { assert(false); };
+}
+
+@@test
+def an_empty_archive_is_its_end_record(): unit {
+    let none_at_all: vector zip_entry = [];
+    let expected: vector u8 = [0x50, 0x4B, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    assert(encoded(&none_at_all) == expected);
+    assert(length(decoded(&expected)) == 0);
+}
+
+@@test
+def a_name_longer_than_its_field_is_refused(): unit {
+    let name: mutable vector u8 = [];
+    for _ in 0..65536 { append(name, 0x6E); };
+    let entries: vector zip_entry = [new_zip_file(from_bytes(&name), [], false)];
+    match zip_encode(&entries) with | result.err(zip_error.تجاوز_زيب32) -> { } | _ -> { assert(false); };
+}

@@ -1,0 +1,107 @@
+// Headers of Unix ar archives. The fixtures were written by GNU ar of Binutils
+// 2.42 (ar rcD and ar rcTD); the layout is that of ar.h: a magic of 8 bytes,
+// then headers of 60 bytes at even offsets.
+import std.debug.assert;
+import std.debug.location;
+import std.env.environment;
+import std.fs.path;
+import std.fs.read_file;
+import std.process.panic;
+import std.text.from_bytes;
+import archive.ar;
+
+// The bytes of a file in tests/fixtures.
+def fixture(name: string): vector u8 {
+    let base: mutable string = ".";
+    match get_environment_variable(&"SUPAX_MANIFEST_DIR") with | result.ok(option.some(folder)) -> { base := folder; } | _ -> { };
+    match read_bytes(&join(&join(&base, &"tests/fixtures"), &name)) with
+    | result.ok(bytes) -> { return bytes; }
+    | result.err(_) -> { panic("a fixture is missing"); };
+}
+
+@@track_caller
+def member(bytes: &vector u8, at: uint, size: uint, next: uint, _place: source_location): unit {
+    match ar_read_member_header(bytes, at) with
+    | option.none -> { assert(false); }
+    | option.some(header) -> {
+        assert(header.موضع_الرأس == at);
+        assert(header.موضع_المحتوى == at + 60);
+        assert(header.الحجم == size);
+        assert(header.موضع_الرأس_التالي == next);
+    };
+}
+
+@@test
+def members_of_an_archive(): unit {
+    let bytes: vector u8 = fixture("two.a");
+    assert(ar_magic_valid(&bytes));
+    assert(!ar_thin_magic_valid(&bytes));
+    // odd.o holds 3 bytes, so a newline pads it to an even offset.
+    member(&bytes, 8, 3, 72);
+    member(&bytes, 72, 4, 136);
+    assert(length(bytes) == 136);
+    assert(bytes[68] == 0x6F && bytes[70] == 0x64 && bytes[71] == 0x0A);
+    match ar_read_member_header(&bytes, 136) with | option.some(_) -> { assert(false); } | option.none -> { };
+}
+
+@@test
+def members_of_a_thin_archive(): unit {
+    let bytes: vector u8 = fixture("thin.a");
+    assert(ar_thin_magic_valid(&bytes));
+    assert(!ar_magic_valid(&bytes));
+    // The table of long names is stored, the files are not.
+    member(&bytes, 8, 16, 84);
+    match ar_read_thin_header(&bytes, 84) with
+    | option.none -> { assert(false); }
+    | option.some(header) -> {
+        assert(header.الحجم == 3);
+        assert(header.موضع_الرأس_التالي == 144);
+    };
+    match ar_read_thin_header(&bytes, 144) with
+    | option.none -> { assert(false); }
+    | option.some(header) -> { assert(header.الحجم == 4 && header.موضع_الرأس_التالي == 204); };
+    // Read as an ordinary member its content is past the end.
+    match ar_read_member_header(&bytes, 144) with | option.some(_) -> { assert(false); } | option.none -> { };
+}
+
+@@test
+def the_magic_is_whole(): unit {
+    let empty: vector u8 = [];
+    assert(!ar_magic_valid(&empty) && !ar_thin_magic_valid(&empty));
+    assert(ar_magic_valid(&bytes_from_text("!<arch>\n")));
+    assert(!ar_magic_valid(&bytes_from_text("!<arch>")));
+    assert(!ar_magic_valid(&bytes_from_text("!<arch>\r")));
+    assert(ar_thin_magic_valid(&bytes_from_text("!<thin>\n")));
+    assert(!ar_thin_magic_valid(&bytes_from_text("!<thin> ")));
+}
+
+@@test
+def damaged_headers_are_refused(): unit {
+    let bytes: mutable vector u8 = fixture("two.a");
+    // The two bytes that end a header.
+    let places: vector uint = [66, 67];
+    for p in &places {
+        let kept: u8 = bytes[*p];
+        bytes[*p] := 0x20;
+        match ar_read_member_header(&bytes, 8) with | option.some(_) -> { assert(false); } | option.none -> { };
+        match ar_read_thin_header(&bytes, 8) with | option.some(_) -> { assert(false); } | option.none -> { };
+        bytes[*p] := kept;
+    };
+    // The size field: a letter, a digit after a space, no digit, and more than
+    // the archive holds.
+    let sizes: vector string = ["3x        ", "3 1       ", "          ", "9999999999"];
+    for size in &sizes {
+        for k in 0..10 { bytes[(56 + k) as uint] := (*size)[k as uint]; };
+        match ar_read_member_header(&bytes, 8) with | option.some(_) -> { assert(false); } | option.none -> { };
+    };
+}
+
+@@test
+def positions_past_the_end_are_refused(): unit {
+    let bytes: vector u8 = fixture("two.a");
+    let places: vector uint = [77, 136, 18446744073709551615];
+    for p in &places {
+        match ar_read_member_header(&bytes, *p) with | option.some(_) -> { assert(false); } | option.none -> { };
+        match ar_read_thin_header(&bytes, *p) with | option.some(_) -> { assert(false); } | option.none -> { };
+    };
+}

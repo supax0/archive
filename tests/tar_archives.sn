@@ -1,0 +1,221 @@
+// tar archives. The fixtures were written by GNU tar 1.35, so the expected
+// values are what that tool was given, and the archives of this writer are
+// compared with them byte for byte.
+import std.debug.assert;
+import std.debug.location;
+import std.env.environment;
+import std.fs.path;
+import std.fs.read_file;
+import std.process.panic;
+import std.text.from_bytes;
+import archive.tar;
+
+// The bytes of a file in tests/fixtures.
+def fixture(name: string): vector u8 {
+    let base: mutable string = ".";
+    match get_environment_variable(&"SUPAX_MANIFEST_DIR") with | result.ok(option.some(folder)) -> { base := folder; } | _ -> { };
+    match read_bytes(&join(&join(&base, &"tests/fixtures"), &name)) with
+    | result.ok(bytes) -> { return bytes; }
+    | result.err(_) -> { panic("a fixture is missing"); };
+}
+
+def decoded(bytes: &vector u8): vector tar_entry {
+    match tar_decode(bytes) with
+    | result.ok(entries) -> { return entries; }
+    | result.err(_) -> { panic("a valid archive was refused"); };
+}
+
+@@track_caller
+def plain_entry(entry: &tar_entry, path: string, size: int, mode: uint, _place: source_location): unit {
+    assert((*entry).المسار == path);
+    match (*entry).النوع with | نوع_مدخل_تار.ملف_عادي -> { } | _ -> { assert(false); };
+    assert(length((*entry).البيانات) == size);
+    assert((*entry).النمط == mode);
+    assert((*entry).الرابط == "");
+    assert((*entry).معرف_المستخدم == 1000);
+    assert((*entry).معرف_المجموعة == 100);
+    assert((*entry).وقت_التعديل == 1700000000);
+}
+
+def times(letter: u8, count: int): string {
+    let out: mutable vector u8 = [];
+    for _ in 0..count { append(out, letter); };
+    return from_bytes(&out);
+}
+
+@@test
+def an_archive_of_gnu_tar_in_ustar_format(): unit {
+    let bytes: vector u8 = fixture("ustar.tar");
+    let entries: vector tar_entry = decoded(&bytes);
+    assert(length(entries) == 10);
+    plain_entry(&entries[0], "a.txt", 6, 420);
+    assert(entries[0].البيانات == bytes_from_text("alpha\n"));
+    plain_entry(&entries[1], "empty", 0, 420);
+    assert(entries[2].المسار == "dir/");
+    match entries[2].النوع with | نوع_مدخل_تار.دليل -> { } | _ -> { assert(false); };
+    // Data that fills a block exactly, and one byte more.
+    plain_entry(&entries[3], "dir/block", 512, 420);
+    assert(entries[3].البيانات[511] == 0x78);
+    plain_entry(&entries[4], "dir/block1", 513, 420);
+    assert(entries[4].البيانات[512] == 0x79);
+    assert(entries[5].المسار == "link" && entries[5].الرابط == "a.txt");
+    match entries[5].النوع with | نوع_مدخل_تار.رابط_رمزي -> { } | _ -> { assert(false); };
+    assert(entries[6].المسار == "twin" && entries[6].الرابط == "a.txt");
+    match entries[6].النوع with | نوع_مدخل_تار.رابط_صلب -> { } | _ -> { assert(false); };
+    plain_entry(&entries[7], "تحية.txt", 9, 420);
+    // 131 bytes: the name field and the prefix field.
+    let long: mutable vector u8 = bytes_from_text(times(0x64, 60));
+    append(long, 0x2F);
+    append_text_bytes(&mutable long, times(0x6E, 70));
+    plain_entry(&entries[8], from_bytes(&long), 5, 420);
+    assert(entries[9].المسار == "pipe");
+    match entries[9].النوع with | نوع_مدخل_تار.فيفو -> { } | _ -> { assert(false); };
+}
+
+@@test
+def extension_records_are_kept_as_entries(): unit {
+    // GNU tar writes a long name in a record of type L, pax in one of type x;
+    // this package gives them as other entries before the file.
+    let gnu: vector tar_entry = decoded(&fixture("gnu.tar"));
+    assert(length(gnu) == 3);
+    match gnu[1].النوع with | نوع_مدخل_تار.آخر(flag) -> { assert(flag == 0x4C); } | _ -> { assert(false); };
+    assert(length(gnu[1].البيانات) == 173);
+    assert(gnu[2].البيانات == bytes_from_text("long\n"));
+    let pax: vector tar_entry = decoded(&fixture("pax.tar"));
+    assert(length(pax) == 3);
+    match pax[1].النوع with | نوع_مدخل_تار.آخر(flag) -> { assert(flag == 0x78); } | _ -> { assert(false); };
+    assert(pax[2].البيانات == bytes_from_text("long\n"));
+}
+
+@@track_caller
+def refused(bytes: &vector u8, reason: string, _place: source_location): unit {
+    match tar_decode(bytes) with
+    | result.ok(_) -> { assert(false); }
+    | result.err(error) -> {
+        match error with
+        | tar_error.نهاية_غير_متوقعة -> { assert(reason == "end"); }
+        | tar_error.ترويسة_غير_صالحة -> { assert(reason == "header"); }
+        | tar_error.مجموع_تحقق_غير_صالح -> { assert(reason == "checksum"); }
+        | tar_error.رقم_ثماني_غير_صالح -> { assert(reason == "octal"); }
+        | tar_error.بيانات_مدخل_ناقصة -> { assert(reason == "data"); }
+        | _ -> { assert(false); };
+    };
+}
+
+def first_bytes(bytes: &vector u8, count: int): vector u8 {
+    let out: mutable vector u8 = [];
+    for i in 0..count { append(out, (*bytes)[i as uint]); };
+    return out;
+}
+
+@@test
+def truncated_archives_are_refused(): unit {
+    let bytes: vector u8 = fixture("ustar.tar");
+    let empty: vector u8 = [];
+    refused(&empty, "end");
+    refused(&first_bytes(&bytes, 100), "end");
+    refused(&first_bytes(&bytes, 511), "end");
+    // The header of a.txt without its data, then with part of the padding.
+    refused(&first_bytes(&bytes, 512), "data");
+    refused(&first_bytes(&bytes, 1000), "data");
+    // Whole entries without the end of the archive.
+    refused(&first_bytes(&bytes, 1024), "end");
+}
+
+@@test
+def damaged_headers_are_refused(): unit {
+    let bytes: mutable vector u8 = fixture("ustar.tar");
+    bytes[0] := bytes[0] ^ 1;
+    refused(&bytes, "checksum");
+    bytes[0] := bytes[0] ^ 1;
+    // A digit of the checksum that is not octal.
+    let digit: u8 = bytes[150];
+    bytes[150] := 0x39;
+    refused(&bytes, "octal");
+    bytes[150] := digit;
+    assert(length(decoded(&bytes)) == 10);
+    // One zero block followed by something else is not the end.
+    let zeros: mutable vector u8 = [];
+    for _ in 0..1024 { append(zeros, 0); };
+    assert(length(decoded(&zeros)) == 0);
+    zeros[600] := 1;
+    refused(&zeros, "header");
+}
+
+def encoded(entries: &vector tar_entry): vector u8 {
+    match tar_encode(entries) with
+    | result.ok(bytes) -> { return bytes; }
+    | result.err(_) -> { panic("the entries were refused"); };
+}
+
+@@test
+def the_writer_writes_what_gnu_tar_writes(): unit {
+    let bytes: vector u8 = fixture("ustar.tar");
+    assert(encoded(&decoded(&bytes)) == bytes);
+}
+
+@@test
+def new_entries(): unit {
+    let entries: mutable vector tar_entry = [new_tar_file("a.txt", bytes_from_text("alpha\n"))];
+    // The permissions of a new file are rw-r--r--, as in the fixture.
+    entries[0].معرف_المستخدم := 1000;
+    entries[0].معرف_المجموعة := 100;
+    entries[0].وقت_التعديل := 1700000000;
+    let bytes: vector u8 = encoded(&entries);
+    assert(length(bytes) == 2048);
+    assert(first_bytes(&bytes, 1024) == first_bytes(&fixture("ustar.tar"), 1024));
+    let others: vector tar_entry = [new_tar_directory("dir/"), new_tar_symlink("link", "a.txt")];
+    let back: vector tar_entry = decoded(&encoded(&others));
+    assert(length(back) == 2);
+    assert(back[0].المسار == "dir/" && back[0].النمط == 493);
+    match back[0].النوع with | نوع_مدخل_تار.دليل -> { } | _ -> { assert(false); };
+    assert(back[1].المسار == "link" && back[1].الرابط == "a.txt" && back[1].النمط == 511);
+    match back[1].النوع with | نوع_مدخل_تار.رابط_رمزي -> { } | _ -> { assert(false); };
+}
+
+@@test
+def an_empty_archive_is_two_zero_blocks(): unit {
+    let none_at_all: vector tar_entry = [];
+    let bytes: vector u8 = encoded(&none_at_all);
+    assert(length(bytes) == 1024);
+    for i in 0..1024 { assert(bytes[i as uint] == 0); };
+    assert(length(decoded(&bytes)) == 0);
+}
+
+@@track_caller
+def not_written(entry: tar_entry, reason: string, _place: source_location): unit {
+    let entries: vector tar_entry = [entry];
+    match tar_encode(&entries) with
+    | result.ok(_) -> { assert(false); }
+    | result.err(error) -> {
+        match error with
+        | tar_error.مسار_أطول_من_يوستار -> { assert(reason == "path"); }
+        | tar_error.رابط_أطول_من_يوستار -> { assert(reason == "link"); }
+        | tar_error.رقم_أكبر_من_الحقل -> { assert(reason == "number"); }
+        | _ -> { assert(false); };
+    };
+}
+
+@@test
+def what_the_fields_cannot_hold_is_refused(): unit {
+    let nothing: vector u8 = [];
+    // A name of 100 bytes fits; 101 without a slash cannot be split.
+    let entries: vector tar_entry = [new_tar_file(times(0x6E, 100), nothing)];
+    assert(decoded(&encoded(&entries))[0].المسار == times(0x6E, 100));
+    not_written(new_tar_file(times(0x6E, 101), []), "path");
+    // A last component of 101 bytes, and a prefix of 156.
+    let last: mutable vector u8 = bytes_from_text("d/");
+    append_text_bytes(&mutable last, times(0x6E, 101));
+    not_written(new_tar_file(from_bytes(&last), []), "path");
+    let prefix: mutable vector u8 = bytes_from_text(times(0x64, 156));
+    append_text_bytes(&mutable prefix, "/a");
+    not_written(new_tar_file(from_bytes(&prefix), []), "path");
+    not_written(new_tar_symlink("l", times(0x74, 101)), "link");
+    // 7 octal digits hold up to 2097151.
+    let owner: mutable tar_entry = new_tar_file("a", []);
+    owner.معرف_المستخدم := 2097152;
+    not_written(owner, "number");
+    let late: mutable tar_entry = new_tar_file("a", []);
+    late.وقت_التعديل := 8589934592;
+    not_written(late, "number");
+}

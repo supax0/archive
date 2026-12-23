@@ -3,7 +3,6 @@ import std.io.println;
 import std.text.number;
 import archive.tar;
 
-
 def main(): int {
     let entries: vector tar_entry = [];
     match tar_encode(&entries) with

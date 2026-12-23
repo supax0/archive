@@ -3,7 +3,6 @@ import std.io.println;
 import std.text.number;
 import archive.zip;
 
-
 def main(): int {
     let entries: mutable vector zip_entry = [];
     append(entries, new_zip_file("archive_entry_names_0.txt", [65 as u8, 10 as u8], false));

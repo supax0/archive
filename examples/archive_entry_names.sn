@@ -1,6 +1,6 @@
 // ZIP archive example: archive_entry_names (names, 2 file entries).
-import std.io.println;
-import std.text.number;
+import std.io.stdio.println;
+import std.string.number;
 import archive.zip;
 
 def main(): int {

@@ -2,13 +2,12 @@
 // streamed one, by the zipfile module of CPython; the bytes of the writer are
 // checked against the records of the ZIP specification, APPNOTE.TXT 6.3.10
 // sections 4.3.7, 4.3.12 and 4.3.16.
-import std.debug.assert;
-import std.debug.location;
+import std.panicking;
+import std.panic.location;
 import std.env.environment;
-import std.fs.path;
+import std.path;
 import std.fs.read_file;
-import std.process.panic;
-import std.text.from_bytes;
+import std.string.from_bytes;
 import archive.zip;
 
 // The bytes of a file in tests/fixtures.
@@ -72,9 +71,20 @@ def refused(bytes: &vector u8, reason: string, _place: source_location): unit {
 }
 
 @@test
-def encrypted_and_streamed_entries_are_not_supported(): unit {
+def encrypted_entries_are_not_supported(): unit {
     refused(&fixture("encrypted.zip"), "unsupported");
-    refused(&fixture("streamed.zip"), "unsupported");
+}
+
+@@test
+def streamed_entries_have_their_sizes_in_the_central_directory(): unit {
+    let bytes: mutable vector u8 = fixture("streamed.zip");
+    let entries: vector zip_entry = decoded(&bytes);
+    assert(length(entries) == 1);
+    assert(entries[0].الاسم == "a.txt");
+    assert(entries[0].البيانات == bytes_from_text("alpha\n"));
+    // A size in the local header is still compared with the directory's.
+    bytes[22] := 1;
+    refused(&bytes, "format");
 }
 
 @@test

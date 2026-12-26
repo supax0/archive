@@ -39,7 +39,7 @@ supax add archive
 
 ## Notes
 
-- Encrypted zip files, ZIP64 and streamed entries with data descriptors are reported as unsupported.
+- Encrypted zip files and ZIP64 are reported as unsupported.
 - Before writing extracted files, check that each entry's path stays inside the destination directory.
 
 ## Dependencies

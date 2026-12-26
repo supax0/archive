@@ -1,6 +1,6 @@
 // TAR archive example: tar_list (parse, 1 file entries).
-import std.io.println;
-import std.text.number;
+import std.io.stdio.println;
+import std.string.number;
 import archive.tar;
 
 def main(): int {

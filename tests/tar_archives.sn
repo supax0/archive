@@ -71,19 +71,73 @@ def an_archive_of_gnu_tar_in_ustar_format(): unit {
     match entries[9].النوع with | نوع_مدخل_تار.فيفو -> { } | _ -> { assert(false); };
 }
 
+def joined(parts: &vector string): string {
+    let out: mutable vector u8 = [];
+    for part in parts { for byte in bytes_from_text(copy_text(part)) { append(out, byte); } }
+    return from_bytes(&out);
+}
+
 @@test
-def extension_records_are_kept_as_entries(): unit {
-    // GNU tar writes a long name in a record of type L, pax in one of type x;
-    // this package gives them as other entries before the file.
-    let gnu: vector tar_entry = decoded(&fixture("gnu.tar"));
-    assert(length(gnu) == 3);
-    match gnu[1].النوع with | نوع_مدخل_تار.آخر(flag) -> { assert(flag == 0x4C); } | _ -> { assert(false); };
-    assert(length(gnu[1].البيانات) == 173);
-    assert(gnu[2].البيانات == bytes_from_text("long\n"));
-    let pax: vector tar_entry = decoded(&fixture("pax.tar"));
-    assert(length(pax) == 3);
-    match pax[1].النوع with | نوع_مدخل_تار.آخر(flag) -> { assert(flag == 0x78); } | _ -> { assert(false); };
-    assert(pax[2].البيانات == bytes_from_text("long\n"));
+def long_names_belong_to_their_member(): unit {
+    // GNU tar writes a long name in a record of type L before the file, and pax in one of type x.
+    let long_name: string = joined(&[times(0x64, 60), "/", times(0x6E, 70), "-", times(0x6D, 40)]);
+    for name in ["gnu.tar", "pax.tar"] {
+        let entries: vector tar_entry = decoded(&fixture(name));
+        assert(length(entries) == 2);
+        plain_entry(&entries[1], copy_text(&long_name), 5, 420);
+        assert(entries[1].البيانات == bytes_from_text("long\n"));
+    }
+}
+
+@@test
+def long_paths_link_targets_and_newlines(): unit {
+    for name in ["long_gnu.tar", "long_pax.tar"] {
+        let entries: vector tar_entry = decoded(&fixture(name));
+        assert(length(entries) == 4);
+        assert(entries[0].المسار == joined(&[times(0x64, 60), "/", times(0x6E, 105)]));
+        assert(entries[0].البيانات == bytes_from_text("one\n"));
+        assert(entries[1].المسار == "link" && entries[1].الرابط == times(0x74, 130));
+        assert(entries[2].المسار == joined(&["first\nsecond-", times(0x73, 100)]));
+        assert(entries[2].الرابط == "");
+        // What describes one member does not reach the next.
+        assert(entries[3].المسار == "last" && entries[3].الرابط == "");
+        assert(entries[3].البيانات == bytes_from_text("three\n"));
+    }
+    // An owner that the octal field has no room for is in the extended header.
+    let entries: vector tar_entry = decoded(&fixture("long_pax.tar"));
+    assert(entries[3].معرف_المستخدم == 3000000 && entries[3].معرف_المجموعة == 3000001);
+}
+
+// A header of the writer with another type, and its data. `x` and the others are types that it writes as they are.
+def record(kind: u8, data: string): tar_entry {
+    let out: mutable tar_entry = new_tar_file("record", bytes_from_text(data));
+    out.النوع := نوع_مدخل_تار.آخر(kind);
+    return out;
+}
+
+@@test
+def the_size_of_the_extended_header_counts(): unit {
+    let bytes: vector u8 = encoded(&[record(0x78, "9 size=3\n"), new_tar_file("a", bytes_from_text("abcdef"))]);
+    let entries: vector tar_entry = decoded(&bytes);
+    assert(length(entries) == 1);
+    assert(entries[0].البيانات == bytes_from_text("abc"));
+}
+
+@@test
+def records_that_describe_no_member_are_refused(): unit {
+    let file: string = "a";
+    refused(&encoded(&[record(0x4C, "name")]), "end");
+    refused(&encoded(&[record(0x78, "10 path=b\n")]), "end");
+    refused(&encoded(&[record(0x4C, "one"), record(0x4C, "two"), new_tar_file(copy_text(&file), [])]), "header");
+    refused(&encoded(&[record(0x78, ""), record(0x78, ""), new_tar_file(copy_text(&file), [])]), "header");
+    refused(&encoded(&[record(0x78, "10 path=b\n"), record(0x67, ""), new_tar_file(file, [])]), "header");
+}
+
+@@test
+def damaged_extended_headers_are_refused(): unit {
+    for data in ["path=b\n", "99 path=b\n", "8 path=b\n", "10 path:b\n", "10 size=x\n", "10", "10 path=bb"] {
+        refused(&encoded(&[record(0x78, data), new_tar_file("a", [])]), "header");
+    }
 }
 
 @@track_caller

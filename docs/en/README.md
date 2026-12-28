@@ -17,6 +17,7 @@ Archives are built and parsed in memory: a vector of entries becomes bytes, and 
 ## Features
 
 - tar in the POSIX ustar format, with files, directories and symbolic links
+- Reading the long names that the GNU and pax formats write
 - zip with stored and DEFLATE-compressed entries and UTF-8 names
 - Header checksums, sizes and CRC-32 are verified while reading
 - An output limit for zip, so a small archive cannot expand without bound
